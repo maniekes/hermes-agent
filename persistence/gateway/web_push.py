@@ -1,7 +1,7 @@
 """The server-authorized initiating installation captured with a FIFO admission."""
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
 PREVIEW_TITLE_SOURCE_LIMIT = 4096
@@ -36,6 +36,7 @@ class EnrollmentUnconfirmed(Exception):
     """A separate profile write could have committed before control failed."""
 
 
+@runtime_checkable
 class WebPushRepository(Protocol):
     def active(self, target: PushAdmissionTarget) -> Mapping[str, Any] | None: ...
     def grants(self, device: str, profile: str) -> tuple[tuple[str | None, int, str | None], int]: ...
