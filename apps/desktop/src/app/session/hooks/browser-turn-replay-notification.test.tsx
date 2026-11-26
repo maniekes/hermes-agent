@@ -17,7 +17,7 @@ import { registry } from '@/contrib/registry'
 import { getLatestSessionMessages } from '@/hermes'
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { createComposerAttachmentScope } from '@/store/composer'
-import { reportPrimaryGatewayState, setPrimaryGateway } from '@/store/gateway'
+import { reportPrimaryGatewayState, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { __resetNativeNotifyBaselineForTests, withinNativeNotifyBaseline } from '@/store/notify-baseline'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -405,6 +405,8 @@ it.each(scenarios)('dispatches $expected response-ready alerts for $name', async
   })
 
   setPrimaryGateway(client)
+  // The real browser boot publishes the local registry route before tile attachment.
+  setPrimaryGatewayConnectionId('local', 'local', 'default')
   const observed: GatewayEvent[] = []
   client.onState(reportPrimaryGatewayState)
   client.onEvent(event => {
