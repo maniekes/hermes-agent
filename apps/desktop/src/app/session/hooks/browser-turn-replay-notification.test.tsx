@@ -411,7 +411,7 @@ it.each(scenarios)('dispatches $expected response-ready alerts for $name', async
   client.onState(reportPrimaryGatewayState)
   client.onEvent(event => {
     observed.push(event)
-    hook.result.current.stream.handleGatewayEvent(event)
+    hook.result.current.stream.handleGatewayEvent({ ...event, connectionId: 'local', profile: 'default' })
   })
 
   const connect = async () => {
