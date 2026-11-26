@@ -63,6 +63,11 @@ class PushFixtureStore:
     def close(self):
         self._backend.close()
 
+    def reopen(self):
+        path = self.db_path
+        self.close()
+        self.__init__(path)
+
     def __enter__(self):
         return self
 

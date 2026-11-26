@@ -374,7 +374,7 @@ def test_hidden_profile_disable_does_not_leave_queued_delivery_alive(
     assert disabled.json() == {"applied": True}
     with SessionDB(fixture.default.db.db_path) as control, SessionDB(beta.db.db_path) as ledger:
         restarted = WebPush(credentials, send=push.send, control_db=control)
-        authority = SimpleNamespace(profile_id=beta.profile_id, db=ledger)
+        authority = SimpleNamespace(profile_id=beta.profile_id, persistence=ledger)
         restarted.deliver_one(authority, "beta", generation())
         restarted.deliver_one(fixture.default, "default", generation())
     assert [data["profile"] for _, data in fixture.sends] == ["default"]
@@ -543,8 +543,7 @@ def test_existing_enrollment_migrates_private_and_generic_cancels_queued_preview
     assert _enroll(browser, endpoint, profile="beta").status_code == 200
     authority = fixture.beta
     authority.db._execute_write(lambda conn: conn.execute("ALTER TABLE web_push_subscriptions DROP COLUMN preview"))
-    with SessionDB(authority.db.db_path):
-        pass
+    authority.db.reopen()
     status = browser.get(PATH, headers=_headers(PHONE), params={"profile": "beta"})
     assert status.json()["active"] is True and status.json()["preview"] is False
     assert _act(browser, "privacy", "beta", {"preview": True}).status_code == 200
@@ -685,7 +684,7 @@ def test_profile_response_ready_default_is_shared_revisioned_and_isolated(fixtur
     assert_policy(browser, inherited, "inherit", "off", "off")
     assert_policy(browser, explicit_on, "on", "off", "on")
     with SessionDB(fixture.beta.db.db_path) as reopened:
-        from gateway.web_push.conversation import read_policy
+        from persistence.sqlite.gateway._web_push_policy import read_policy
 
         with reopened._read_ctx() as conn:
             assert read_policy(conn, fresh)[1] == {"mode": "inherit", "default": "off", "effective": "off"}
@@ -829,7 +828,7 @@ def test_session_info_pairs_response_ready_policy_with_its_revision(fixture, gat
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
-    from gateway.web_push import conversation
+    from persistence.sqlite.gateway import _web_push_policy as conversation
 
     reader = fixture.browser
     writer = gated.browser()
