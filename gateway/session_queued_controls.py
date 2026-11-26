@@ -65,7 +65,9 @@ def pending_rows(authority, ref):
     claim: listed ``started`` and ``steering``, because it may still go back to its queue place, and a
     client must not retire an admission it no longer sees. The caller holds the stream lock."""
     from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    from gateway.session_cron_reports import report_payload
+    # Completion notes wait in the same FIFO, but only their committed note belongs to the viewer.
+    rows = {row['admission_id']: row for row in authority._pending_rows(ref) if report_payload(row) is None}
     entry = authority.steer_transfers.get(ref.session_id)
     for admission_id in entry[1] if entry is not None else ():
         row = authority_persistence(authority).admissions.get(admission_id=admission_id)
@@ -230,7 +232,8 @@ async def replace_queued(connection, ref, params):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
-                                          replaces=QueuedReplacement(old_id))
+                                          replaces=QueuedReplacement(old_id),
+                                          _web_push_binding=await connection.web_push_binding())
     finally:
         old = store.admissions.get(admission_id=old_id)
         if old_id in authority.cancel_obligations and (old.status, old.outcome) == ('terminal', 'cancelled'):

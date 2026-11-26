@@ -101,6 +101,10 @@ export type ChatMessage = {
 }
 
 export type GatewayEventPayload = {
+  cron_report?: { id: string; row_id: number; content: string; timestamp: number }
+  web_push?: boolean
+  outcome?: string
+  response_ready_managed?: boolean
   /** Unix seconds supplied by tests/newer gateways; the desktop falls back to
    * its local receipt clock when older gateways omit it. */
   timestamp?: number

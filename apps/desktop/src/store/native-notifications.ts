@@ -19,7 +19,7 @@ import {
 } from './prompts'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 import { $activeSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
-import { storedSessionIdForRuntimeId } from './session-states'
+import { $focusedRuntimeId, storedSessionIdForRuntimeId } from './session-states'
 
 export type { HermesOpenTarget }
 
@@ -143,7 +143,12 @@ function isBackgrounded(): boolean {
   return typeof document.hasFocus === 'function' && !document.hasFocus()
 }
 
-function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, global = false): boolean {
+function shouldFire(
+  kind: NativeNotificationKind,
+  sessionId?: null | string,
+  global = false,
+  submittedBrowserTurn = false
+): boolean {
   // Global notifications aren't tied to a chat session (e.g. pet generation,
   // which runs from the command center with no active conversation). They fire
   // whenever the user is away, with no session-match requirement — otherwise a
@@ -157,9 +162,13 @@ function shouldFire(kind: NativeNotificationKind, sessionId?: null | string, glo
     return isBackgrounded() || (Boolean(sessionId) && sessionId !== $activeSessionId.get())
   }
 
-  // Completion kinds: only the active session, only while away — so a busy
-  // gateway (messaging, kanban, cron) can't spam a toast per background session.
-  return isBackgrounded() && Boolean(sessionId) && sessionId === $activeSessionId.get()
+  // The focused browser panel can own a different live chat from the main view.
+  // Other completions still use the primary session's existing policy.
+  return (
+    isBackgrounded() &&
+    Boolean(sessionId) &&
+    sessionId === (submittedBrowserTurn ? $focusedRuntimeId.get() : $activeSessionId.get())
+  )
 }
 
 /** Last-resort label for a session the renderer has no row for (yet): the id
@@ -226,10 +235,14 @@ export interface NativeNotificationInput {
 
 /** Every guard dispatch applies before its throttle: the preference and kind, the post-connect quiet
  *  interval and the focus/active-session condition. Reads only, so it can be asked ahead of time. */
-function nativeNotificationPasses({ global, kind, sessionId }: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId'>) {
+function nativeNotificationPasses(
+  { global, kind, sessionId }: Pick<NativeNotificationInput, 'global' | 'kind' | 'sessionId'>,
+  submittedBrowserTurn = false
+) {
   const prefs = $nativeNotifyPrefs.get()
 
-  return prefs.enabled && prefs.kinds[kind] && !withinNativeNotifyBaseline() && shouldFire(kind, sessionId, global)
+  return prefs.enabled && prefs.kinds[kind] && (submittedBrowserTurn || !withinNativeNotifyBaseline()) &&
+    shouldFire(kind, sessionId, global, submittedBrowserTurn)
 }
 
 // Main's answer to whether it can show an OS notification, asked once per window (bridge); false
@@ -289,11 +302,22 @@ export function turnDoneNotificationWouldFire(sessionId: string): boolean {
  *  OS bridge — callers registering per-notification state (plugin handlers)
  *  must only do so on true, or suppressed/throttled notifications leak it. */
 export function dispatchNativeNotification(input: NativeNotificationInput): boolean {
-  if (!nativeNotificationPasses(input)) {
+  return dispatchNotification(input, false)
+}
+
+/** Call after consuming the sending page's pending turn ID for a successful completion. */
+export function dispatchSubmittedBrowserTurnNotification(input: Omit<NativeNotificationInput, 'kind'> & { tag: string }): boolean {
+  return dispatchNotification({ ...input, kind: 'turnDone' }, true)
+}
+
+function dispatchNotification(input: NativeNotificationInput, submittedBrowserTurn: boolean): boolean {
+  if (!nativeNotificationPasses(input, submittedBrowserTurn)) {
     return false
   }
 
-  if (throttled(`${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`, Date.now())) {
+  // Owning pages already consume each turn once. A session-level throttle
+  // would discard a different submission that just happened to finish soon after it.
+  if (!submittedBrowserTurn && throttled(`${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`, Date.now())) {
     return false
   }
 
@@ -313,7 +337,7 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     silent: $hapticsMuted.get() || input.silent,
     tag: input.tag,
     title
-  })
+  })?.catch(error => console.warn('[native-notifications]', error))
 
   return true
 }
@@ -482,18 +506,7 @@ export async function respondToApprovalAction(sessionId: null | string, actionId
   }
 }
 
-// Settings "send test" — bypasses gating. Returns whether the OS accepted it so
-// the panel can flag a silent permission failure instead of looking dead.
+// Settings "send test" bypasses delivery gates and lets the panel report bridge failures.
 export async function sendTestNativeNotification(title: string, body: string): Promise<boolean> {
-  const bridge = window.hermesDesktop
-
-  if (!bridge?.notify) {
-    return false
-  }
-
-  try {
-    return await bridge.notify({ body, kind: 'turnDone', title })
-  } catch {
-    return false
-  }
+  return window.hermesDesktop?.notify?.({ body, kind: 'turnDone', title }) ?? false
 }

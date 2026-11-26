@@ -16,10 +16,13 @@ import { createBrowserTerminal } from '@/lib/browser-terminal'
 import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
 import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
+import { consumeBrowserPushLink, refreshExistingBrowserPushWorker } from '@/lib/browser-web-push'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
 import { createBrowserZoom } from '@/lib/browser-zoom'
 import { failDesktopBoot } from '@/store/boot'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
+import { $pushThreadArrival, requestPushThreadEnd } from '@/store/session-open-intent'
 import { windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
@@ -35,9 +38,14 @@ import { tagRegistrySessionResponse } from '../../electron/profile-session-routi
  * contract onto the same-origin /api + /api/ws surface and deliberately exposes
  * only safe browser equivalents for machine-level capabilities.
  */
-/** The Webapp serves this machine's saved connections; the standalone dashboard does not. */
-function savedConnectionsServed(): boolean {
+function isServingWebapp(): boolean {
   return (window as Window & { __HERMES_UI_SURFACE__?: string }).__HERMES_UI_SURFACE__ === 'webapp'
+}
+
+function refreshVisiblePushWorker(event?: Event) {
+  const isVisible = () => document.visibilityState === 'visible'
+
+  if (isVisible()) { void refreshExistingBrowserPushWorker(event?.type === 'online' ? isVisible : undefined) }
 }
 
 export function installBrowserDesktopBridge(): boolean {
@@ -51,6 +59,32 @@ export function installBrowserDesktopBridge(): boolean {
     return false
   }
 
+  if (bootstrap.authRequired && isServingWebapp()) {
+    refreshVisiblePushWorker()
+    document.addEventListener('visibilitychange', refreshVisiblePushWorker)
+    window.addEventListener('online', refreshVisiblePushWorker)
+    $activeGatewayProfile.listen(profile => {
+      const arrival = $pushThreadArrival.get()
+
+      if (arrival && arrival.profile !== normalizeProfileKey(profile)) {
+        $pushThreadArrival.set(null)
+      }
+    })
+    $connection.listen(connection => {
+      // The browser's own gateway reports mode "remote" under the local registry ID.
+      if (connection?.connectionId && connection.connectionId !== LOCAL_CONNECTION_ID) {
+        $pushThreadArrival.set(null)
+      }
+    })
+  }
+
+  const pushLink = consumeBrowserPushLink(new URL(window.location.href))
+
+  if (pushLink) {
+    window.history.replaceState(window.history.state, '', pushLink)
+    requestPushThreadEnd(pushLink.hash.slice(2), normalizeProfileKey(pushLink.searchParams.get('profile')), true)
+  }
+
   // A gated host's opener waits for this window to say it booted (createBrowserWindowOpener).
   if (!bootstrap.privateSession) {
     announceWebappWindow()
@@ -61,7 +95,7 @@ export function installBrowserDesktopBridge(): boolean {
   // This machine's saved gateway connections (the list native Desktop keeps): each other gateway's
   // requests ride `/api/relay/<id>` on this origin (browser-saved-connections.ts). A host that does
   // not serve the list (the standalone dashboard) reaches only its own origin.
-  const relays: BrowserSavedConnections | null = savedConnectionsServed() ? createBrowserSavedConnections({ api, bootstrap }) : null
+  const relays: BrowserSavedConnections | null = isServingWebapp() ? createBrowserSavedConnections({ api, bootstrap }) : null
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
 
@@ -171,7 +205,13 @@ export function installBrowserDesktopBridge(): boolean {
 
       return { count: query && find?.call(window, query) ? 1 : 0 }
     },
-    notify: async payload => showBrowserNotification(payload),
+    notify: payload =>
+      showBrowserNotification(payload, {
+        basePath: bootstrap.basePath,
+        reopenProfile: activeConnectionId() === LOCAL_CONNECTION_ID && !bootstrap.privateSession
+          ? (currentProfile())
+          : null
+      }),
     // A browser has no idle clock that counts other apps; the reporter falls back to input in this tab.
     presence: {
       get: async () => ({ system: false, idleSeconds: null, locked: false, suspended: false, seq: 0, sampledAt: Date.now() }),

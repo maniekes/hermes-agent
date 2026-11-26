@@ -1,11 +1,13 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
+import { sameSessionBindingOwner, sessionAttachment, type SessionAttachment } from '@/api/session-attachment'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
   olderPageReader
 } from '@/app/chat/transcript-backfill'
 import {
+  captureSessionReadOwner,
   fetchStoredTranscriptAcrossBackends,
   getLatestSessionMessages,
   getSession,
@@ -25,6 +27,7 @@ import {
 } from '@/store/read-only-transcript'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
+import { isSessionRemovalPending } from '@/store/session-removal'
 import {
   profileScopeForSessionOwner,
   requestForSessionProfile,
@@ -184,6 +187,11 @@ export function useSessionTileDelegate({
   sessionStateByRuntimeIdRef,
   updateSessionState
 }: SessionTileDelegateParams): void {
+  // Updating the delegate's callbacks does not invalidate an attached read.
+  const bindingGeneration = useRef(0)
+
+  useEffect(() => () => { bindingGeneration.current++ }, [])
+
   useEffect(() => {
     // A tile's runtime binding can die the same way the foreground's does
     // (sleep/wake, backend restart). The cache maps stored -> runtime, so walk
@@ -206,10 +214,14 @@ export function useSessionTileDelegate({
 
     // Repoint the stored -> runtime mapping at the recovered id so subsequent
     // tile actions use the live binding instead of re-recovering every call.
-    const rebindTileRuntime = (deadRuntimeId: string) => (recoveredId: string) => {
+    const rebindTileRuntime = (deadRuntimeId: string) => (recoveredId: string, attachment?: SessionAttachment) => {
       const storedId = storedSessionIdForRuntime(deadRuntimeId)
 
       if (storedId) {
+        if (attachment) {
+          updateSessionState(recoveredId, state => state, storedId, attachment)
+        }
+
         runtimeIdByStoredSessionIdRef.current.set(storedId, recoveredId)
       }
     }
@@ -312,6 +324,8 @@ export function useSessionTileDelegate({
       // request; dropping it made the next send re-resume the open chat, which
       // blanked its status stack and transcript until the resume answered.
       invalidateRuntimeBindings: preserveStoredSessionIds => {
+        bindingGeneration.current++
+
         for (const [storedSessionId, runtimeId] of runtimeIdByStoredSessionIdRef.current) {
           if (runtimeId !== storedSessionId && !preserveStoredSessionIds?.has(storedSessionId)) {
             runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
@@ -379,9 +393,9 @@ export function useSessionTileDelegate({
           liveId => routedRequest('session.interrupt', { session_id: liveId }),
           {
             requestGateway: routedRequest,
-            onRecovered: recoveredId => {
+            onRecovered: (recoveredId, attachment) => {
               markSessionRecentlyInterrupted(recoveredId)
-              rebindTileRuntime(runtimeId)(recoveredId)
+              rebindTileRuntime(runtimeId)(recoveredId, attachment)
             }
           }
         )
@@ -391,7 +405,16 @@ export function useSessionTileDelegate({
         // its reverse lookup. Reconnect invalidates both bindings.
         const existing = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
 
-        const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
+        const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+        const existingState = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
+        const tileRoute = tile?.ownerRoute
+
+        const foreignCached = Boolean(existingState?.transcriptOwner && tileRoute &&
+          !sameSessionBindingOwner(existingState.transcriptOwner, {
+            connectionId: tileRoute.connectionId, profile: tileRoute.targetProfile ?? tileRoute.profile
+          }))
+
+        const cached = foreignCached ? undefined : existingState
         const resumeRequestBaselineMessages = cached?.messages ?? []
         const refreshTranscript = options?.refreshTranscript === true
         const authoritativeSnapshot = options?.authoritativeSnapshot === true
@@ -407,7 +430,11 @@ export function useSessionTileDelegate({
         // warm snapshot is whatever the tile last painted, and cron bot-chat
         // deliveries that landed while the panel's WS was down never arrive
         // as realtime events (#96183).
-        if (existing && isWarmTileState(cached, storedSessionId) && !refreshTranscript && !authoritativeSnapshot) {
+        if (
+          existing && isWarmTileState(cached, storedSessionId) &&
+          (cached.messages.length > 0 || tile?.runtimeId === existing) &&
+          !refreshTranscript && !authoritativeSnapshot
+        ) {
           publishSessionState(existing, cached)
 
           return existing
@@ -421,20 +448,24 @@ export function useSessionTileDelegate({
         const owner = await ownerForStoredSession(storedSessionId)
 
         const restScope = tileRestScope(owner)
+        const readOwner = captureSessionReadOwner(storedSessionId, restScope)
 
-        const prefetchPromise = authoritativeSnapshot
-          ? Promise.resolve(null)
-          : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
+        const attachOwner = typeof owner === 'string' && readOwner.connectionId
+          ? { connectionId: readOwner.connectionId, profile: owner }
+          : owner
 
-        if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
-          const prefetch = await prefetchPromise
+        const readTranscript = () =>
+          getLatestSessionMessages(storedSessionId, restScope, { verifyResolvedSession: true, readOwner })
+
+        if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId) && cached.messages.length > 0) {
+          const prefetch = await readTranscript()
 
           // A long turn can push every rendered row off the newest page; read
           // older pages until they overlap so the graft keeps earlier history.
           const prefetched = await extendRefreshPageToOverlap(
             toChatMessages(prefetch?.messages ?? []),
             cached.messages,
-            olderPageReader(storedSessionId, restScope, prefetch)
+            olderPageReader(storedSessionId, readOwner, prefetch)
           )
 
           // The overlap reads await; drop the page if the tile was rebound.
@@ -456,6 +487,9 @@ export function useSessionTileDelegate({
           return existing
         }
 
+        const generation = bindingGeneration.current
+        const states = sessionStateByRuntimeIdRef.current
+
         // #94724 no-owner recovery: dispatching the resume through the same
         // fail-closed gate as the window's RPC dispatcher keeps an unknown
         // owner off the ambient socket, and the wrapper opens the stored
@@ -469,19 +503,18 @@ export function useSessionTileDelegate({
             return singleFlightSessionResume(
               storedSessionId,
               () =>
-                requestForSessionProfile<SessionResumeResult>(owner, requestGateway, 'session.resume', {
+                requestForSessionProfile<SessionResumeResult>(attachOwner, requestGateway, 'session.resume', {
                   session_id: storedSessionId,
                   cols: 96,
                   omit_messages: !authoritativeSnapshot,
                   ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
                 }),
-              { requiresMessages: authoritativeSnapshot, scope: owner }
+              { requiresMessages: authoritativeSnapshot, scope: profileScopeForSessionOwner(attachOwner) }
             )
           },
           async () => {
             const stored =
-              (await prefetchPromise) ??
-              (await getLatestSessionMessages(storedSessionId, restScope).catch(() => null)) ??
+              (await getLatestSessionMessages(storedSessionId, restScope, { readOwner }).catch(() => null)) ??
               (await fetchStoredTranscriptAcrossBackends(storedSessionId))
 
             if (!stored) {
@@ -491,8 +524,6 @@ export function useSessionTileDelegate({
             return stored
           }
         )
-
-        const prefetch = await prefetchPromise
 
         if (outcome.mode === 'read-only') {
           const readOnlyId = readOnlyRuntimeIdFor(storedSessionId)
@@ -518,11 +549,71 @@ export function useSessionTileDelegate({
         }
 
         const resumed = outcome.resumed
+        const attachment = sessionAttachment(resumed)
 
         const runtimeId = resumed?.session_id
 
         if (!runtimeId) {
           throw new Error('resume returned no session id')
+        }
+
+        // The attachment is the transcript barrier. If a turn already ended,
+        // this read sees its durable reply. Otherwise the attached socket can
+        // deliver its completion while the read is pending.
+        const liveAtRead = states.get(runtimeId)
+
+        const foreignRuntime = Boolean(attachment && liveAtRead &&
+          !sameSessionBindingOwner(attachment, liveAtRead.transcriptOwner))
+
+        const scopedBaseline = foreignRuntime ? [] : resumeRequestBaselineMessages
+        const baseline = !foreignRuntime && liveAtRead?.messages.length ? liveAtRead.messages : scopedBaseline
+
+        const hydration = authoritativeSnapshot
+          ? { kind: 'snapshot' } as const
+          : await readTranscript().then(
+              page => ({ kind: 'page', page } as const),
+              () => ({ kind: 'failed' } as const)
+            )
+
+        const page = hydration.kind === 'page' ? hydration.page : null
+
+        const attachedStoredId = resumed.info?.stored_session_id || resumed.session_key || resumed.resumed || storedSessionId
+
+        const tail = page?.messages.length
+          ? await extendRefreshPageToOverlap(
+              toChatMessages(page.messages), baseline, olderPageReader(storedSessionId, readOwner, page)
+            )
+          : []
+
+        const currentTile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+
+        if (isSessionRemovalPending(storedSessionId) || (tile && !currentTile)) {
+          return runtimeId
+        }
+
+        const currentState = states.get(runtimeId)
+        const readEpoch = liveAtRead?.transcriptAuthorityEpoch ?? 0
+        const currentEpoch = currentState?.transcriptAuthorityEpoch ?? 0
+
+        // The first session.info may bind the attached runtime to its stored id.
+        // That single transition is part of attachment, not a lineage change.
+        const firstStoredBinding =
+          !liveAtRead?.storedSessionId &&
+          currentState?.storedSessionId === attachedStoredId &&
+          currentEpoch === readEpoch + 1
+
+        if (
+          attachment?.isCurrent() === false ||
+          bindingGeneration.current !== generation ||
+          states !== sessionStateByRuntimeIdRef.current ||
+          currentTile?.ownerRoute !== tile?.ownerRoute ||
+          currentTile?.ownerProfile !== tile?.ownerProfile ||
+          (currentState?.storedSessionId &&
+            currentState.storedSessionId !== storedSessionId &&
+            currentState.storedSessionId !== attachedStoredId) ||
+          (currentEpoch !== readEpoch && !firstStoredBinding)
+        ) {
+          throw new Error('Session binding changed while loading the transcript')
         }
 
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
@@ -533,28 +624,45 @@ export function useSessionTileDelegate({
           return currentBinding
         }
 
+        if (
+          hydration.kind === 'failed' && (foreignRuntime || !currentState?.messages.length) &&
+          !scopedBaseline.length && !resumed.messages?.length
+        ) {
+          throw new Error('Could not load the session transcript')
+        }
+
         const info = resumed?.info
 
         updateSessionState(
           runtimeId,
           state => {
-            const previousMessages = state.messages.length > 0 ? state.messages : resumeRequestBaselineMessages
+            const previousMessages = state.messages.length > 0 ? state.messages : scopedBaseline
 
             const messages = authoritativeSnapshot
               ? resumed.messages.length > 0
                 ? overlayConcurrentMessageChanges(
                     mergeTileTranscript(
-                      resumeRequestBaselineMessages,
+                      scopedBaseline,
                       toChatMessages(resumed.messages),
                       cached?.streamId
                     ),
-                    resumeRequestBaselineMessages,
+                    scopedBaseline,
                     previousMessages
                   )
                 : previousMessages
-              : previousMessages.length > 0
-                ? previousMessages
-                : toChatMessages(prefetch?.messages ?? resumed.messages ?? [])
+              : tail.length > 0
+                ? overlayConcurrentMessageChanges(
+                    mergeTileTranscript(baseline, tail, liveAtRead?.streamId), baseline, previousMessages
+                  )
+                : previousMessages.length > 0
+                  ? previousMessages
+                  : toChatMessages(resumed.messages ?? [])
+
+            // REST only supplies transcript content. State received while it
+            // was pending already owns the live turn and model metadata.
+            if (!authoritativeSnapshot && currentState !== liveAtRead) {
+              return { ...state, messages }
+            }
 
             const busyChangedWhileResuming = cached
               ? Boolean(
@@ -581,7 +689,8 @@ export function useSessionTileDelegate({
               messages
             }
           },
-          storedSessionId
+          storedSessionId,
+          attachment
         )
 
         return runtimeId
@@ -622,9 +731,9 @@ export function useSessionTileDelegate({
           liveId => routedRequest('prompt.submit', { session_id: liveId, text }, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS),
           {
             requestGateway: routedRequest,
-            onRecovered: recoveredId => {
+            onRecovered: (recoveredId, attachment) => {
               acceptedRuntimeId = recoveredId
-              rebindTileRuntime(runtimeId)(recoveredId)
+              rebindTileRuntime(runtimeId)(recoveredId, attachment)
             }
           }
         )
@@ -636,7 +745,7 @@ export function useSessionTileDelegate({
           storedSessionId: storedSessionIdForRuntime(acceptedRuntimeId) ?? null
         }
       },
-      updateSession: (runtimeId, updater) => updateSessionState(runtimeId, updater)
+      updateSession: (...args) => updateSessionState(...args)
     })
   }, [
     archiveSession,
