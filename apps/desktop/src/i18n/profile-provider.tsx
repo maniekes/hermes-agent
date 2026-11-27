@@ -1,12 +1,16 @@
+import './pl_notifications'
+
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect } from 'react'
 
+import { updateBrowserPushLocale } from '@/lib/browser-web-push'
 import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
 import { syncBackendLocalePacks } from './backend-packs'
-import { I18nProvider } from './context'
+import { I18nProvider, useI18n } from './context'
 import { unregisterAppLocaleSource } from './registry'
 import { $requestedLocale } from './runtime'
 
@@ -27,7 +31,21 @@ export function ProfileI18nProvider({ children }: { children: ReactNode }) {
 
   useBackendLocalePacks(scopeKey)
 
-  return <I18nProvider scopeKey={scopeKey}>{children}</I18nProvider>
+  return <I18nProvider scopeKey={scopeKey}><PushLocaleSync />{children}</I18nProvider>
+}
+
+function PushLocaleSync() {
+  const { locale } = useI18n()
+  const profile = useStore($activeGatewayProfile)
+  const connection = useStore($connection)
+
+  useEffect(() => {
+    if (connection?.connectionId && connection.connectionId !== LOCAL_CONNECTION_ID) { return }
+
+    void updateBrowserPushLocale(locale).catch(() => {})
+  }, [connection?.connectionId, locale, profile])
+
+  return null
 }
 
 /**

@@ -1,5 +1,23 @@
 // Notification settings copy used when the desktop locale loads.
 export const deNotifications = {
+  webPushPolicy: {
+    title: 'Antwort fertig',
+    inherit: 'Erben (aus)',
+    inheritOn: 'Erben (an)',
+    on: 'An',
+    off: 'Aus',
+    failed: 'Die Benachrichtigungseinstellung für dieses Gespräch konnte nicht gespeichert werden.'
+  },
+  webPushProfileDefault: {
+    label: 'Standard für „Antwort fertig“ ({profile})',
+    description: 'Gilt auf allen Geräten für Gespräche, die den Profilstandard übernehmen.',
+    failed: 'Der Profilstandard konnte nicht gespeichert werden.',
+    unavailable: 'Der Profilstandard konnte nicht gelesen werden.'
+  },
+  webPushPreview: {
+    label: 'Nachrichtenvorschau anzeigen',
+    description: 'Zeigt auf dem Sperrbildschirm dieses Geräts den Gesprächstitel und einen Teil der endgültigen Antwort. Aus zeigt eine allgemeine Benachrichtigung.'
+  },
   title: 'Benachrichtigungen',
   intro: 'OS-Benachrichtigungen (keine In-App-Toasts). Pro Gerät.',
   enableAll: 'Benachrichtigungen aktivieren',

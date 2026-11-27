@@ -2,6 +2,7 @@ import type { GatewayEvent, PersistedTurn } from '@hermes/shared'
 import type { QueryClient } from '@tanstack/react-query'
 import type { MutableRefObject } from 'react'
 
+import type { BrowserDeliveryTarget } from '@/lib/browser-delivery-decision'
 import type { GatewayEventPayload } from '@/lib/chat-messages'
 import type { ErrorSurface } from '@/lib/error-surface'
 
@@ -26,7 +27,8 @@ export interface GatewayEventDeps {
     responseTransformed?: boolean,
     status?: string,
     responseReused?: boolean,
-    failureReason?: string
+    failureReason?: string,
+    browserDelivery?: BrowserDeliveryTarget | false
   ) => void
   failAssistantMessage: (
     sessionId: string,

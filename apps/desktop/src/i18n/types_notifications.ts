@@ -5,6 +5,29 @@ export interface NotificationSettingsTranslations {
   enableAll: string
   enableAllDesc: string
   focusedHint: string
+  webPushPreview: { label: string; description: string }
+  webPushProfileDefault: { label: string; description: string; failed: string; unconfirmed?: string; unavailable: string }
+  webPushPolicy: { title: string; inherit: string; inheritOn: string; on: string; off: string; failed: string; unconfirmed?: string }
+  webPush?: {
+    disable?: string
+    disableAll?: string
+    noWorker?: string
+    workerFailed?: string
+    unavailableFeature?: string
+    permissionFailed?: string
+    title: string
+    enable: string
+    repair: string
+    needsRepair?: string
+    retry?: string
+    setup: string
+    active: string
+    unavailable: string
+    setupUnconfirmed?: string
+    previewUnconfirmed?: string
+    failed: string
+    checking?: string
+  }
   kinds: Record<
     'approval' | 'backgroundDone' | 'credits' | 'input' | 'plugin' | 'turnDone' | 'turnError',
     { label: string; description: string }

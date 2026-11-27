@@ -288,19 +288,21 @@ export function turnDoneNotificationWouldFire(sessionId: string): boolean {
 /** Returns true when the notification passed every guard and was handed to the
  *  OS bridge — callers registering per-notification state (plugin handlers)
  *  must only do so on true, or suppressed/throttled notifications leak it. */
-export function dispatchNativeNotification(input: NativeNotificationInput): boolean {
+export function dispatchNativeNotification(input: NativeNotificationInput, defer?: (send: () => void) => void): boolean {
   if (!nativeNotificationPasses(input)) {
     return false
   }
 
-  if (throttled(`${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`, Date.now())) {
+  const key = `${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`
+  if (throttled(key, Date.now())) {
     return false
   }
 
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
   const title = namedKey && input.sessionId ? withSessionLabel(namedKey, input.sessionId) : input.title
 
-  void window.hermesDesktop?.notify({
+  const bridge = window.hermesDesktop
+  const notification = {
     actions: input.actions,
     activate: input.activate,
     body: input.body,
@@ -313,8 +315,15 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     silent: $hapticsMuted.get() || input.silent,
     tag: input.tag,
     title
-  })
+  }
 
+  const send = () => { void bridge?.notify(notification) }
+  if (defer) {
+    defer(send)
+    return false
+  }
+
+  send()
   return true
 }
 

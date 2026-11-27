@@ -1,8 +1,11 @@
-import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
+import { bindBrowserPushTurn, trackBrowserPushTurn } from '@/lib/browser-notification-turns'
+import { pushInstallation } from '@/lib/browser-push-installation'
+import { webPushBootstrap } from '@/lib/browser-web-push'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { optimisticAttachmentRef } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
@@ -31,6 +34,7 @@ import { trackPendingSubmission } from '@/store/pending-submissions'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import {
   $activeSessionId,
+  $connection,
   $sessions,
   resolveComposerSessionKey,
   setActiveSessionId,
@@ -40,6 +44,7 @@ import {
   touchSessionActivity
 } from '@/store/session'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -1158,7 +1163,29 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 const params: Record<string, unknown> = { ...prepared.params, session_id: liveId }
 
                 try {
-                  return await requestGateway<SubmitReceipt>('prompt.submit', params, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+                  const owner = prepared.owner
+                  const active = $connection.get()
+                  const connection = typeof owner === 'object' && owner ? owner.connectionId : active?.connectionId
+                  const bootstrap = !retained && active && (!connection || connection === LOCAL_CONNECTION_ID)
+                    ? webPushBootstrap() : undefined
+                  const installation = bootstrap && pushInstallation(bootstrap.basePath)
+
+                  if (installation) {
+                    const profile = normalizeProfileKey(typeof owner === 'object' && owner
+                      ? owner.profile : owner || $activeGatewayProfile.get())
+                    trackBrowserPushTurn(submissionId, {
+                      installation, profile, runtime: liveId, session: targetStoredSessionId ?? undefined
+                    })
+                  }
+
+                  const receipt = await requestGateway<SubmitReceipt>('prompt.submit', params, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+
+                  if (installation && receipt?.submission_id === submissionId && receipt.admission_id &&
+                    (!receipt.session_id || receipt.session_id === liveId)) {
+                    bindBrowserPushTurn(submissionId, receipt.admission_id, liveId)
+                  }
+
+                  return receipt
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
                   // offered back as text) is that original: settled as the dedupe it is, no new turn.

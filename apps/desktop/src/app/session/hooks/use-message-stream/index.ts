@@ -3,6 +3,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { translateNow } from '@/i18n'
+import { type BrowserDeliveryTarget, deferBrowserDeliveryFallback } from '@/lib/browser-delivery-decision'
 import {
   appendAssistantTextPart,
   appendReasoningPart,
@@ -819,6 +820,11 @@ export function useMessageStream({
     [updateSessionState]
   )
 
+  const pendingBrowserFallbacks = useRef(new Set<() => void>())
+  useEffect(() => () => {
+    for (const abandon of pendingBrowserFallbacks.current) { abandon() }
+  }, [])
+
   const completeAssistantMessage = useCallback(
     (
       sessionId: string,
@@ -830,7 +836,8 @@ export function useMessageStream({
       responseTransformed?: boolean,
       status?: string,
       responseReused?: boolean,
-      failureReason?: string
+      failureReason?: string,
+      browserDelivery?: BrowserDeliveryTarget | false
     ) => {
       let shouldHydrate = false
 
@@ -1221,12 +1228,21 @@ export function useMessageStream({
         void hydrateFromStoredSession(3, completedState.storedSessionId, sessionId)
       }
 
-      dispatchNativeNotification({
-        body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
-        kind: 'turnDone',
-        sessionId,
-        title: translateNow('notifications.native.turnDoneTitle')
-      })
+      if (browserDelivery !== false) {
+        const alert = {
+          body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
+          kind: 'turnDone' as const,
+          sessionId,
+          title: translateNow('notifications.native.turnDoneTitle')
+        }
+
+        if (browserDelivery) {
+          dispatchNativeNotification(alert, fallback =>
+            deferBrowserDeliveryFallback(browserDelivery, fallback, pendingBrowserFallbacks.current))
+        } else {
+          dispatchNativeNotification(alert)
+        }
+      }
     },
     [hydrateFromStoredSession, scheduleSessionsRefresh, updateSessionState]
   )

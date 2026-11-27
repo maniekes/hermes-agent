@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { refreshSupportedSessionControlAfterTurn } = vi.hoisted(() => ({
   refreshSupportedSessionControlAfterTurn: vi.fn(async () => undefined)
@@ -9,6 +9,7 @@ vi.mock('@/store/session-control', () => ({ refreshSupportedSessionControlAfterT
 import type { GatewayEventName } from '@hermes/shared'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
+import { bindBrowserPushTurn, trackBrowserPushTurn } from '@/lib/browser-notification-turns'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
@@ -20,7 +21,7 @@ import {
   $unreadFinishedSessionIds,
   setSelectedStoredSessionId
 } from '@/store/session'
-import { $sessionStates, publishSessionState } from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates, publishSessionState } from '@/store/session-states'
 import { $unreadFinishedMarkers, noteDesktopAdmission } from '@/store/session-unread'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -243,5 +244,70 @@ describe('message.complete and open approvals', () => {
     ).toEqual(['folder', 'site'])
 
     clearAllPrompts()
+  })
+})
+
+
+describe('Web Push seen integrates with the terminal frame', () => {
+  const installation = 'a'.repeat(64)
+  const id = 'b'.repeat(32)
+  const profile = 'synthetic'
+  const submit = 'synthetic-submission'
+  let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
+
+  beforeEach(() => {
+    vi.stubGlobal('__HERMES_AUTH_REQUIRED__', true)
+    vi.stubGlobal('__HERMES_UI_SURFACE__', 'webapp')
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key.startsWith('hermes:web-push-installation:') ? installation : null })
+    fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ applied: true }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.spyOn($focusedRuntimeId, 'get').mockReturnValue('s1')
+    trackBrowserPushTurn(submit, { installation, profile, runtime: 's1' })
+    bindBrowserPushTurn(submit, id, 's1')
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function frame() {
+    const ctx = context('message.complete')
+    ctx.event = { type: 'message.complete', admission_id: id, profile, connectionId: 'local' }
+    ctx.payload = { text: 'synthetic result', web_push: true, status: 'complete' }
+
+    return ctx
+  }
+
+  it.each(['foreign profile', 'foreign gateway', 'foreign installation', 'other conversation', 'hidden', 'unfocused', 'legacy'])(
+    'leaves the existing completion path alone and does not send seen for %s', reason => {
+      const ctx = frame()
+      if (reason === 'foreign profile') { ctx.event.profile = 'other' }
+      if (reason === 'foreign gateway') { ctx.event.connectionId = 'remote' }
+      if (reason === 'foreign installation') { vi.stubGlobal('localStorage', { getItem: () => 'c'.repeat(64) }) }
+      if (reason === 'other conversation') { vi.mocked($focusedRuntimeId.get).mockReturnValue('s2') }
+      if (reason === 'hidden') { vi.spyOn(document, 'hidden', 'get').mockReturnValue(true) }
+      if (reason === 'unfocused') { vi.mocked(document.hasFocus).mockReturnValue(false) }
+      if (reason === 'legacy') { ctx.payload = { text: 'synthetic result', status: 'complete' } }
+
+      expect(handleMessageStreamEvent(ctx)).toBe(true)
+      expect(ctx.deps.completeAssistantMessage).toHaveBeenCalledOnce()
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it('uses the initiating installation and chat profile once when the exact conversation is focused', () => {
+    const ctx = frame()
+
+    handleMessageStreamEvent(ctx)
+    handleMessageStreamEvent(ctx)
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toContain('/api/webapp/web-push/seen?profile=synthetic')
+    expect(new Headers(init?.headers).get('X-Hermes-Push-Installation')).toBe(installation)
+    expect(init?.body).toBe(JSON.stringify(id))
   })
 })

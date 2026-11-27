@@ -1,5 +1,45 @@
 // Notification settings copy used when the desktop locale loads.
 export const enNotifications = {
+  webPushPolicy: {
+    title: 'Response ready',
+    inherit: 'Default (off)',
+    inheritOn: 'Default (on)',
+    on: 'On',
+    off: 'Off',
+    unconfirmed: 'Could not confirm the conversation setting after saving.',
+    failed: 'The conversation notification setting could not be saved. Try again.'
+  },
+  webPushProfileDefault: {
+    label: 'Response ready default ({profile})',
+    description: 'Applies across devices to new and existing conversations set to Default in this profile.',
+    unconfirmed: 'Could not confirm the profile default after saving.',
+    failed: 'The profile default could not be saved.',
+    unavailable: 'The profile default could not be read.'
+  },
+  webPushPreview: {
+    label: 'Show message previews',
+    description: 'Include the conversation title and part of the final reply on this device’s lock screen. Off shows a generic alert.'
+  },
+  webPush: {
+    disable: 'Disable for this profile',
+    disableAll: 'Disable for all profiles on this device',
+    noWorker: 'This browser does not provide service workers or the Push API.',
+    workerFailed: 'The notification service worker could not start.',
+    unavailableFeature: 'Background notifications are unavailable for this profile.',
+    permissionFailed: 'The browser could not request notification permission.',
+    title: 'Response ready when Hermes is closed',
+    enable: 'Set up on this device',
+    repair: 'Repair',
+    setup: 'Set up Web Push for this profile on this device.',
+    active: 'Web Push is active for this profile on this device.',
+    needsRepair: 'Reconnect background notifications on this device.',
+    retry: 'Retry status',
+    unavailable: 'Could not read background notification status.',
+    setupUnconfirmed: 'Could not confirm background notification setup. Check the status before trying again.',
+    previewUnconfirmed: 'Could not confirm the message preview setting.',
+    failed: 'Web Push settings could not be saved. Try again.',
+    checking: 'Checking Web Push status…',
+  },
   title: 'Notifications',
   intro: 'OS notifications (not in-app toasts). Per device.',
   enableAll: 'Enable notifications',

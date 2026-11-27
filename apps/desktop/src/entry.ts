@@ -6,4 +6,12 @@
 import { showBootFailure } from './lib/boot-failure'
 import { bootRenderer } from './lib/ui-preferences/boot'
 
-void bootRenderer(() => import('./main')).catch(showBootFailure)
+void bootRenderer(async () => {
+  const search = new URLSearchParams(window.location.search)
+  if (['pushAdmission', 'pushProfile', 'pushSession'].some(key => search.has(key))) {
+    const { followBrowserPushClick } = await import('./lib/browser-web-push')
+    await followBrowserPushClick()
+  }
+
+  return import('./main')
+}).catch(showBootFailure)

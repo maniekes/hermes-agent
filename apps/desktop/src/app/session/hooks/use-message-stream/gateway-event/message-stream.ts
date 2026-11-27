@@ -1,11 +1,17 @@
-import { type BillingBlock, mergeUsage } from '@hermes/shared'
+import { type BillingBlock, LOCAL_CONNECTION_ID, mergeUsage } from '@hermes/shared'
 
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
+import type { BrowserDeliveryTarget } from '@/lib/browser-delivery-decision'
+import { matchingBrowserPushTurn } from '@/lib/browser-notification-turns'
+import { pushInstallation } from '@/lib/browser-push-installation'
+import { acknowledgeBrowserPush, webPushBootstrap } from '@/lib/browser-web-push'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
+import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { triggerHaptic } from '@/lib/haptics'
 import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
@@ -20,7 +26,7 @@ import { providerWaitText, setSessionProviderWait } from '@/store/provider-wait'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { $sessionStates } from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates } from '@/store/session-states'
 import { lightDesktopMessagingCompletion } from '@/store/session-unread'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { clearActiveSessionTodos } from '@/store/todos'
@@ -443,6 +449,35 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
     // The view mirrors this runtime only while bound to it (settled-turns.ts).
     noteTurnSettled(sessionId, deps.activeSessionIdRef.current === sessionId)
+    const pushProfile = event.profile ?? deps.activeGatewayProfile
+    const pushId = payload?.web_push === true && event.admission_id
+    const readable = payload?.status === 'complete' || payload?.status === 'error'
+    const bootstrap = pushId && readable && (!event.connectionId || event.connectionId === LOCAL_CONNECTION_ID)
+      ? webPushBootstrap() : undefined
+    const installation = bootstrap && pushInstallation(bootstrap.basePath)
+    const pushTurn = installation && pushId ? matchingBrowserPushTurn(
+      payload?.persisted_turn?.submission_id ?? undefined, pushId, pushProfile, sessionId, installation
+    ) : undefined
+
+    if (pushTurn && pushId && installation && !pushTurn.seen && ctx.fromActiveSource() && !document.hidden &&
+      document.hasFocus() && $focusedRuntimeId.get() === sessionId && !composerFocusBlockedBySurface()) {
+      pushTurn.seen = true
+      acknowledgeBrowserPush(pushId, pushProfile, installation)
+    }
+
+    let browserDelivery: BrowserDeliveryTarget | false | undefined
+    if (pushTurn && pushId && installation && isBrowserHostedDesktop()) {
+      if (pushTurn.fallbackHandled || event.replayed) {
+        browserDelivery = false
+      } else if (pushTurn.receipted && event.profile && event.session_id === sessionId && ctx.fromActiveSource()) {
+        browserDelivery = {
+          admission: pushId, installation, profile: pushProfile, runtime: sessionId,
+          session: pushTurn.session ?? sessionId
+        }
+      }
+      pushTurn.fallbackHandled = true
+    }
+
     completeAssistantMessage(
       sessionId,
       finalText,
@@ -453,7 +488,8 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       Boolean(payload?.response_transformed),
       typeof payload?.status === 'string' ? payload.status : undefined,
       payload?.response_reused === true,
-      typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined
+      typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined,
+      browserDelivery
     )
 
     // The continuation a pause waited for has ended: sends held for it go now. Interrupted to be continued
