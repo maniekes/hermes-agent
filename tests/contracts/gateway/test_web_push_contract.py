@@ -164,3 +164,64 @@ def test_web_push_stale_epoch_is_typed_and_preserves_state(backend, scope_a, ope
         assert saved["mode"] == "on"
     else:
         assert saved == {key: before_policy[key] for key in ("mode", "default", "effective")}
+
+
+@pytest.mark.parametrize("outcome", ["completed", "failed", "interrupted", "off", "unbound"])
+def test_delivery_decision_is_the_settlement_fact(backend, scope_a, outcome):
+    store = backend.open(scope_a)
+    _chat(store)
+    epoch = store.runtime.begin_epoch(instance_id="delivery-decision")
+    if outcome != "off":
+        _mutate(store, epoch, "on", 0, "enable")
+    target = _install(store, epoch)
+    admission, _ = store.admissions.admit(
+        epoch=epoch, principal_id=_OWNER, session_id=_SESSION, request_id="turn", payload={"text": "Test"},
+        push_target=None if outcome == "unbound" else target)
+    event = admission.admission_id
+
+    def decision(now=None, *, device=target, profile_grant=0, session=_SESSION, event_id=event):
+        return store.web_push.delivery_decision(
+            device, profile_grant, event_id, session, time.time() if now is None else now)
+
+    assert not decision()
+    claim = store.admissions.claim(epoch=epoch, session_id=_SESSION)
+    assert not decision()
+    terminal = store.admissions.settle(
+        epoch=epoch, admission_id=event, generation=claim.generation,
+        outcome=outcome if outcome in {"completed", "failed", "interrupted"} else "completed",
+        result={"result": {"final_response": "synthetic"}})
+    expected = outcome in {"completed", "failed"}
+    assert terminal.status == "terminal"
+    assert decision() is expected
+    assert decision() is expected
+    assert not store.web_push.click_target(target, 0, event, _SESSION, time.time())
+    assert not decision(device=replace(target, device="another"))
+    assert not decision(device=replace(target, login="earlier"))
+    assert not decision(device=replace(target, owner="other-owner"))
+    assert not decision(device=replace(target, grant=target.grant + 1))
+    assert not decision(device=replace(target, vapid="old-key"))
+    assert not decision(profile_grant=1)
+    assert not decision(session="other-session")
+    if not expected:
+        assert store.web_push.claim(time.time() + 10) is None
+        return
+
+    if outcome == "completed":
+        assert store.web_push.seen(event, target.device, target.owner, target.login)
+        assert decision()
+        assert store.web_push.claim(time.time() + 10) is None
+    else:
+        delivery = store.web_push.claim(time.time() + 10)
+        assert delivery["id"] == event
+        assert decision(delivery["expires_at"] - 1)
+        assert not decision(delivery["expires_at"])
+        store.web_push.finish(delivery, None)
+        assert decision()
+    revision = store.web_push.policy(_SESSION)["revision"]
+    _mutate(store, epoch, "off", revision, "disable")
+    assert decision()
+    assert store.web_push.revoke_profile(target.device, target.owner, target.login, store.owner_profile) == 1
+    assert not decision(profile_grant=1)
+    assert store.web_push.enroll(replace(_enrollment(), material="replacement"), store.owner_profile,
+                                 epoch, lambda: True) == 0
+    assert not decision(profile_grant=1)

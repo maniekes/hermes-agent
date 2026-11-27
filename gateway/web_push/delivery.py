@@ -237,13 +237,20 @@ class WebPush:
         return None
 
     def can_open(self, authority, device, owner, login, event_id, session_id):
+        return self._read_target(authority, device, owner, login, event_id, session_id, require_attempt=True)
+
+    def delivery_decision(self, authority, device, owner, login, event_id, session_id):
+        return self._read_target(authority, device, owner, login, event_id, session_id, require_attempt=False)
+
+    def _read_target(self, authority, device, owner, login, event_id, session_id, *, require_attempt):
         grants = self._grants(authority, device)
         (current, grant, recorded_login), profile_grant = grants
         if (current, recorded_login) != (owner, login):
             return False
         target = PushAdmissionTarget(device, owner, login, self.vapid_id, grant, "")
-        allowed = authority_persistence(authority).web_push.click_target(
-            target, profile_grant, event_id, session_id, time.time())
+        repo = authority_persistence(authority).web_push
+        read = repo.click_target if require_attempt else repo.delivery_decision
+        allowed = read(target, profile_grant, event_id, session_id, time.time())
         # Device/profile revocation can land in the control database during the profile read.
         return allowed and self._grants(authority, device) == grants and browser_credential.is_current(login)
 

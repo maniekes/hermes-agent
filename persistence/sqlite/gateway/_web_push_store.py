@@ -139,6 +139,8 @@ def settled(conn, row, outcome):
     from ._web_push_policy import turn_alert_allowed
     if not turn_alert_allowed(conn, row["target_session_id"]):
         return
+    # The session and expiry record the decision in the same transaction as settlement.
+    # Claim, retry, cancellation and seen can change the due time without erasing it.
     now = time.time()
     conn.execute(
         """UPDATE web_push_outbox SET session_id=?, due_at=?, expires_at=?
@@ -180,6 +182,17 @@ def click_target(conn, row, event_id, session_id, now):
            WHERE q.id=? AND q.session_id=? AND q.device=? AND q.version=?
            AND q.attempts>0 AND q.expires_at>?""",
         (event_id, session_id, row["device"], row["version"], now)).fetchone() is not None
+
+
+def delivery_decision(conn, target, profile_grant, event_id, session_id, now):
+    # A single read matches the bound version and its current authorization together.
+    return conn.execute(
+        """SELECT 1 FROM web_push_outbox q JOIN sessions s ON s.id=q.session_id
+           JOIN web_push_subscriptions sub ON sub.device=q.device AND sub.version=q.version
+           WHERE q.id=? AND q.session_id=? AND q.device=? AND q.expires_at>?
+           AND sub.owner=? AND sub.login=? AND sub.vapid=? AND sub.grant=? AND sub.profile_grant=?""",
+        (event_id, session_id, target.device, now,
+         target.owner, target.login, target.vapid, target.grant, profile_grant)).fetchone() is not None
 
 
 def next_delivery(conn, now):

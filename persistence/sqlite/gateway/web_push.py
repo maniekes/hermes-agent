@@ -110,6 +110,10 @@ class SQLiteWebPushRepository:
             return bool(row is not None and row["profile_grant"] == profile_grant
                         and db.click_target(conn, row, event_id, session_id, now))
 
+    def delivery_decision(self, target, profile_grant, event_id, session_id, now):
+        with self._read() as conn:
+            return db.delivery_decision(conn, target, profile_grant, event_id, session_id, now)
+
     def set_preview(self, row, preview):
         return self._write(db.set_preview, row, preview)
 

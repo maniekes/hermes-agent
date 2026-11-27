@@ -128,6 +128,7 @@ def settle_admission(tables, authority, admission, outcome):
     row = push.outbox.get(admission["admission_id"])
     if (row and row["expires_at"] is None and push.delivery_subscription(row)
             and turn_alert_allowed(tables, authority, session)):
+        # Keep the settlement decision separate from the mutable due time.
         now = time.time()
         row.update(session_id=session, due_at=now + 3, expires_at=now + 3600)
 
@@ -150,7 +151,10 @@ class InMemoryWebPushRepository:
         return dict(row) if row else None
 
     def grants(self, device, profile):
-        return self._push.devices.get(device, (None, 0, None)), self._push.grants.get((device, profile), 0)
+        push = self._tables.get("web_push")
+        if push is None:
+            return (None, 0, None), 0
+        return push.devices.get(device, (None, 0, None)), push.grants.get((device, profile), 0)
 
     def install(self, enrollment, epoch, accept, grant, profile_grant):
         if not accept():
@@ -242,6 +246,16 @@ class InMemoryWebPushRepository:
         return bool(sub and row and sub["profile_grant"] == profile_grant and session_id in self._tables.get("sessions", {})
                     and (row["device"], row["version"], row["session_id"]) == (sub["device"], sub["version"], session_id)
                     and row["attempts"] > 0 and row["expires_at"] > now)
+
+    def delivery_decision(self, target, profile_grant, event_id, session_id, now):
+        push = self._tables.get("web_push")
+        if push is None or session_id not in self._tables.get("sessions", {}):
+            return False
+        sub = push.active(target.device, target.owner, target.login, target.vapid, target.grant)
+        row = push.outbox.get(event_id)
+        return bool(sub and row and sub["profile_grant"] == profile_grant
+                    and (row["device"], row["version"], row["session_id"]) == (sub["device"], sub["version"], session_id)
+                    and row["expires_at"] is not None and row["expires_at"] > now)
 
     def set_preview(self, row, preview):
         current = self._push.delivery_subscription(row)

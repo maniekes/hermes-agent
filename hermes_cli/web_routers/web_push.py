@@ -190,6 +190,25 @@ async def set_profile_default(request: Request, profile: str):
     return _response(**saved)
 
 
+@router.get("/delivery-decision")
+async def delivery_decision(request: Request, profile: str, session: str, admission: str):
+    # A same-origin browser GET normally omits Origin and supplies Fetch Metadata.
+    if request.headers.getlist("origin"):
+        _require_webapp_origin(request)
+    elif request.headers.getlist("sec-fetch-site") != ["same-origin"]:
+        raise HTTPException(403, "Web Push requests must come from this Webapp")
+
+    push, authority, device, owner, login = _context(request, profile)
+    if (not profile or request.query_params.getlist("profile") != [profile]
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session) or request.query_params.getlist("session") != [session]
+            or not re.fullmatch(r"[0-9a-f]{32}", admission) or request.query_params.getlist("admission") != [admission]):
+        raise HTTPException(400, "Invalid Web Push delivery target")
+    if push is None or authority is None:
+        return _response(scheduled=False)
+    scheduled = await run_in_threadpool(push.delivery_decision, authority, device, owner, login, admission, session)
+    return _response(scheduled=scheduled)
+
+
 @router.post("/open")
 async def can_open_click_target(request: Request, profile: str):
     _require_webapp_origin(request)
