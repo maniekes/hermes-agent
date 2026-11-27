@@ -11,6 +11,7 @@ from persistence.authority.admissions import ANY_HEAD, AdmissionRecord, Captured
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
+from ..gateway.web_push import has_outbox, settle_admission
 from .._authority import session_runtime
 from . import admissions_rows as rows
 from .admissions_results import close_discarded_turn, compact_result, encode_result
@@ -50,7 +51,8 @@ class AdmissionWritesMixin:
             entry["generation"] += 1
             state.failpoints.hit(CLAIM_FAILPOINT)
             first.update(status="started", owner_epoch=epoch, generation=entry["generation"])
-            return rows.claimed(first, rows.max_message_id(staged.scope), queued_owner_epoch)
+            return rows.claimed(first, rows.max_message_id(staged.scope), queued_owner_epoch,
+                                web_push=has_outbox(staged.scope, first))
 
     def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None) -> AdmissionRecord:
         state = self._state()
@@ -96,7 +98,8 @@ class AdmissionWritesMixin:
             row.update(status="terminal", outcome=str(outcome))
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome=outcome)
             rows.bump_revision(authority, target)
-            return rows.record(row)
+            settle_admission(staged.scope, authority, row, outcome)
+            return rows.record(row, web_push=has_outbox(staged.scope, row))
 
     @staticmethod
     def _store_result(authority: dict[str, Any], row: Mapping[str, Any], result: Any) -> None:
@@ -253,7 +256,8 @@ class AdmissionWritesMixin:
             state.failpoints.hit(SETTLE_FAILPOINT)
             row.update(status="terminal", outcome=outcome)
             rows.bump_revision(authority, target)
-            return rows.record(row)
+            settle_admission(staged.scope, authority, row, outcome)
+            return rows.record(row, web_push=has_outbox(staged.scope, row))
 
     # Shared lookups
 

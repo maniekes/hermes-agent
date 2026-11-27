@@ -149,7 +149,7 @@ RUNTIME_LOCK_KEY = "browser_model_lock"
 
 #: The ``sessions`` columns in table order: the leading keys of every session row dict the store serves.
 SESSION_ROW_COLUMNS: tuple[str, ...] = (
-    "id", "runtime_revision", "runtime_generation", "source", "created_source", "user_id", "session_key", "chat_id",
+    "id", "runtime_revision", "response_ready", "runtime_generation", "source", "created_source", "user_id", "session_key", "chat_id",
     "chat_type", "thread_id", "display_name", "origin_json", "expiry_finalized", "model", "model_config",
     "system_prompt", "system_prompt_hash", "parent_session_id", "started_at", "ended_at", "end_reason",
     "message_count", "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
@@ -466,6 +466,7 @@ class SessionRecord:
     tool_names: Optional[str] = None
     #: The stored prompt-cache clock, the JSON text of the last applied usage delta that carried one (``None`` when none did).
     prompt_cache_clock: Optional[str] = None
+    response_ready: str = "inherit"
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}

@@ -114,6 +114,44 @@ _FTS_TRIGGERS = ("messages_fts_insert", "messages_fts_delete", "messages_fts_upd
                  "messages_fts_trigram_insert", "messages_fts_trigram_delete", "messages_fts_trigram_update")
 
 SCHEMA_SQL = """
+-- The serving gateway's primary database owns the installation grant.
+CREATE TABLE IF NOT EXISTS web_push_devices (
+    device TEXT PRIMARY KEY,
+    owner TEXT,
+    generation INTEGER NOT NULL,
+    login TEXT
+);
+CREATE TABLE IF NOT EXISTS web_push_profile_grants (
+    device TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    PRIMARY KEY (device, profile)
+);
+CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+    device TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    login TEXT NOT NULL,
+    vapid TEXT NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    version TEXT NOT NULL,
+    material TEXT NOT NULL,
+    sealed BLOB NOT NULL,
+    updated_at REAL NOT NULL,
+    grant INTEGER NOT NULL DEFAULT 0,
+    profile_grant INTEGER NOT NULL DEFAULT 0,
+    preview INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS web_push_outbox (
+    id TEXT PRIMARY KEY,
+    device TEXT NOT NULL,
+    version TEXT NOT NULL,
+    session_id TEXT,
+    due_at REAL,
+    expires_at REAL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS web_push_outbox_due ON web_push_outbox(due_at) WHERE due_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS web_push_outbox_device ON web_push_outbox(device, version);
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
@@ -126,6 +164,7 @@ CREATE TABLE IF NOT EXISTS system_prompts (
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     runtime_revision INTEGER NOT NULL DEFAULT 0,
+    response_ready TEXT NOT NULL DEFAULT 'inherit',
     runtime_generation INTEGER NOT NULL DEFAULT 0,
     source TEXT NOT NULL,
     created_source TEXT,
@@ -263,6 +302,7 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     lineage_json TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     payload_digest TEXT NOT NULL,
+    response_ready_control INTEGER NOT NULL DEFAULT 0,
     intent TEXT NOT NULL CHECK (intent IN ('queue','steer','redirect')),
     status TEXT NOT NULL CHECK (status IN ('queued','started','unknown','terminal')),
     outcome TEXT,

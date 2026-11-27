@@ -47,6 +47,8 @@ def completion_payload(row, settled, response, captured):
             settled['outcome'], 'error')}
     # Only the agent's reuse site sets this (never inferred from equal text): the
     # final repeats a reply the viewer already painted, so it settles in place.
+    if row.get('web_push') or settled.get('web_push'):
+        complete['web_push'] = True
     captured_result = (captured or {}).get('result') or {}
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
@@ -100,6 +102,11 @@ def _publish_completion(authority, live, ref, row, settled, response, captured):
     except Exception:
         logger.exception('Terminal control cleanup failed for admission %s', row['admission_id'])
     complete = completion_payload(row, settled, response, captured)
+    from gateway.web_push.conversation import manages_response_ready
+    if manages_response_ready(authority.runner):
+        from gateway.config import Platform
+        if live.source is not None and live.source.platform == Platform.LOCAL:
+            complete['response_ready_managed'] = True
     notice = owner_stop_notice(captured, settled['outcome'], row)
     if notice and not complete.get('warning'):
         # ``warning`` is the slot every surface already renders on message.complete (Ink activity

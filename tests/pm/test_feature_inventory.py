@@ -72,3 +72,17 @@ def test_inventory_uses_the_target_and_requires_every_anchor(tmp_path, monkeypat
     assert features.installed_extras(repo, dependencies, python_exe=target) == ["complete", "editable", "partial"]
     with pytest.raises(features.FeatureProbeError, match="feature inventory failed"):
         features.installed_extras(repo, dependencies, python_exe=tmp_path / "missing-python")
+
+
+def test_web_push_can_be_inventoried_as_an_explicit_extra(tmp_path):
+    runtime = tmp_path / "runtime"
+    site = site_packages(runtime)
+    site.mkdir(parents=True)
+    (site / "pywebpush.py").write_text("", encoding="utf-8")
+    repo = Path(__file__).resolve().parents[2]
+    assert "web-push" in features.installed_extras(repo, runtime, python_exe=Path(sys.executable))
+
+
+def test_default_all_extras_bundle_excludes_web_push():
+    repo = Path(__file__).resolve().parents[2]
+    assert "web-push" in features.opt_in_extras(repo)

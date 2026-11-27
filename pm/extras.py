@@ -58,6 +58,7 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "youtube": "youtube_transcript_api",
     "acp": "acp",
     "web": "fastapi",
+    "web-push": "pywebpush",
     "doc-extract": "anydoc",
     "documents": ("docx", "openpyxl", "pptx", "reportlab", "pypdf"),
     "documents-pdf": ("pdfplumber", "pypdfium2"),
@@ -68,6 +69,11 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     # still resolve an anchor so availability checks work).
     "vision": "PIL",
 }
+
+
+# Umbrellas overselect their members. Web Push can be present through the test
+# group, so preserve it through the recorded selection, never by inference.
+_NOT_CARRIED_BY_ANCHOR = frozenset({"messaging", "voice", "wake", "web-push"})
 
 
 def _anchors(extra: str) -> tuple[str, ...]:
@@ -475,9 +481,7 @@ def legacy_selection(project_root: Path) -> list[str]:
     # The old venv is never deleted, so this scan repeats for any data root without facts.
     refused = declined_extras(root)
     carried = sorted(
-        # An umbrella extra shares its anchor with one member; carrying it
-        # would install every sibling the user never chose.
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and extra not in refused
+        extra for extra in ANCHORS if extra not in _NOT_CARRIED_BY_ANCHOR and extra not in refused
         # PM refuses a gated extra outside its platform even if a hand-synced venv carried it.
         # Installed first: judging a gate may cost a PM-runtime subprocess.
         if any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
@@ -574,7 +578,7 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     held = _covered_extras(root, fact["extras"])
     refused = declined_extras(root)
     return sorted(
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and _canonical(extra) not in held
+        extra for extra in ANCHORS if extra not in _NOT_CARRIED_BY_ANCHOR and _canonical(extra) not in held
         and extra not in refused
         and any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False))

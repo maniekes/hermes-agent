@@ -23,6 +23,7 @@ from persistence.authority.admissions import (
     TranscriptRewrite,
     raise_gate,
 )
+from persistence.gateway.web_push import PushAdmissionTarget
 from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, admission_fingerprint
 from persistence.conversation.messages import NewMessage, ReplaceMode, RewindPlan
 from persistence.core.canonical import canonical_json
@@ -30,6 +31,7 @@ from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, Capability
 from persistence.core.identity import MessageId, SessionId
 from session_rules.automation import folded_payload
 
+from ..gateway.web_push import bind_admission
 from . import admissions_rows as rows
 from .admissions_rows import _identity_key, _terminal_key
 
@@ -73,7 +75,8 @@ class AdmitMixin:
 
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
-              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None,
+              response_ready_control: bool = False, push_target: PushAdmissionTarget | None = None) -> tuple[AdmissionRecord, bool]:
         for value in (principal_id, session_id, request_id):
             rows.text(value)
         if intent not in ("queue", "steer", "redirect"):
@@ -109,8 +112,10 @@ class AdmitMixin:
                 "admission_id": admission_id, "request_id": request_id, "principal_id": principal_id, "target_session_id": session_id,
                 "lineage": [session_id], "payload": canonical, "digest": digest, "intent": intent, "status": "queued", "outcome": None,
                 "owner_epoch": epoch, "generation": None, "seq": meta["admissions_seq"],
+                "response_ready_control": bool(response_ready_control),
             }
-            return rows.record(row), True
+            bound = push_target is not None and bind_admission(self._tables(), row, push_target)
+            return rows.record(row, web_push=bool(bound)), True
 
     def _run_extras(self, authority: dict[str, Any], principal_id: str, session_id: str, request_id: str, replaces: QueuedReplacement | None, supersedes: str | None,
                     api_target: ApiTargetClaim | None, rewrite: TranscriptRewrite | None, hosted: Any, fold: QueuedFold | None = None) -> None:

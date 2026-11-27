@@ -49,6 +49,8 @@ def admission_row(record):
         return None
     row = asdict(record)
     row.pop('queued_owner_epoch', None)
+    if not row.get('web_push'):
+        row.pop('web_push', None)
     return row
 
 
@@ -730,7 +732,7 @@ class SessionAuthority:
         return results
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
-                     _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None):
+                     _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None, _web_push_binding=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -750,10 +752,10 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted)
+                                          api_target=api_target, hosted=hosted, _web_push_binding=_web_push_binding)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None):
+                      api_target=None, hosted=None, _web_push_binding=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'surface', 'voice_context', 'interrupted',
@@ -788,13 +790,19 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
+        from gateway.web_push.conversation import owns_policy
+        owns_push_conversation = owns_policy(self, request.ref, actor.subject)
+        can_control_push = owns_push_conversation and 'session:control' in actor.capabilities
+
         def admit():
             try:
                 row, _created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted)
+                    api_target=api_target, hosted=hosted,
+                    response_ready_control=can_control_push,
+                    push_target=_web_push_binding if owns_push_conversation else None)
                 return admission_row(row)
             except Exception:
                 self._release_refused_capture(request, payload)

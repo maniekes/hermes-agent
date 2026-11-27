@@ -311,3 +311,22 @@ def test_runtime_marker_evaluation_answers_for_the_given_environment():
                           text=True, timeout=60, check=True).stdout.strip()
            for marker in ("sys_platform == 'linux'", "sys_platform == 'win32'")]
     assert out == ["1", "0"]
+
+
+def test_web_push_module_presence_is_not_a_runtime_selection(monkeypatch, tmp_path):
+    from pm import environments
+    from pm.lock import Facts
+
+    main_era_venv(tmp_path, "pywebpush", "fal_client")
+    assert extras.legacy_selection(tmp_path) == ["all", "fal"]
+
+    venv = tmp_path / "generation"
+    site = environments.site_packages(venv)
+    site.mkdir(parents=True)
+    for module in ("pywebpush", "fal_client"):
+        (site / f"{module}.py").touch()
+    facts = tmp_path / "facts.json"
+    Facts(facts).record_state("venv", "fixture-stamp", [])
+    monkeypatch.setattr(environments, "runtime_facts_path", lambda _: facts)
+    monkeypatch.setattr(environments, "_recorded_venv", lambda _: venv)
+    assert extras.committed_generation_extras(tmp_path) == ["fal"]

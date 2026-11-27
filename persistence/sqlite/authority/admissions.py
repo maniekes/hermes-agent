@@ -24,6 +24,7 @@ from persistence.authority.admissions import (
     UnheldMedia,
 )
 from persistence.core.errors import PermanentStoreError
+from persistence.gateway.web_push import PushAdmissionTarget
 
 from .._backend import SQLiteStore, register_repository
 from . import _admission_media as media
@@ -36,18 +37,22 @@ if TYPE_CHECKING:
 
 __all__ = ["SQLiteAdmissionRepository"]
 
-_RECORD_FIELDS = tuple(f.name for f in fields(AdmissionRecord))
+_RECORD_FIELDS = tuple(f.name for f in fields(AdmissionRecord) if not f.kw_only)
 
 
 def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None:
     if row is None:
         return None
-    return AdmissionRecord(**{name: row[name] for name in _RECORD_FIELDS})
+    return AdmissionRecord(**{name: row[name] for name in _RECORD_FIELDS},
+                           response_ready_control=bool(row.get("response_ready_control")),
+                           web_push=bool(row.get("web_push")))
 
 
 def _claimed(row: Mapping[str, Any]) -> ClaimedAdmission:
     return ClaimedAdmission(**{name: row[name] for name in _RECORD_FIELDS}, transcript_mark=row["transcript_mark"],
-                            queued_owner_epoch=row["queued_owner_epoch"])
+                            queued_owner_epoch=row["queued_owner_epoch"],
+                            response_ready_control=bool(row.get("response_ready_control")),
+                            web_push=bool(row.get("web_push")))
 
 
 class SQLiteAdmissionRepository:
@@ -62,12 +67,14 @@ class SQLiteAdmissionRepository:
               intent: Literal["queue", "steer", "redirect"] = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None,
               api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None,
-              hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None,
+              response_ready_control: bool = False, push_target: PushAdmissionTarget | None = None) -> tuple[AdmissionRecord, bool]:
         with refused():
             row, created = store.admit_session_input(
                 self._store.holder(), epoch=epoch, principal_id=principal_id, session_id=session_id,
                 request_id=request_id, payload=payload, intent=intent, gate=gate, replaces=replaces,
-                supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
+                supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold,
+                response_ready_control=response_ready_control, push_target=push_target)
         return _record(row), created
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None,

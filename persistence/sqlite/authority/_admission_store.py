@@ -17,6 +17,7 @@ from persistence.authority.vocabulary import (
 from persistence.authority.admissions import raise_gate
 from persistence.core.errors import AuthorityRefusal
 
+from ..gateway import _web_push_store as web_push
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._runtime import (
     _CANCEL_QUEUED,
@@ -61,7 +62,7 @@ __all__ = [
 def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: str,
                         request_id: str, payload: dict, intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
-                        hosted=None, fold=None) -> tuple[dict, bool]:
+                        hosted=None, fold=None, response_ready_control=False, push_target=None) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
     existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay."""
@@ -99,17 +100,21 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
                             api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
         admission_id = uuid.uuid4().hex
         conn.execute('''INSERT INTO session_admissions(admission_id,request_id,principal_id,
-            target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
-            VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
-            (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), encoded, digest, intent, epoch))
-        return _row(_admission(conn, admission_id)), True
+            target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch,response_ready_control)
+            VALUES(?,?,?,?,?,?,?,?,'queued',?,?)''',
+            (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), encoded, digest,
+             intent, epoch, response_ready_control))
+        if push_target is not None:
+            web_push.bind(conn, admission_id, push_target.device, push_target.owner, push_target.login,
+                          push_target.vapid, grant=push_target.grant, version=push_target.version)
+        return web_push.annotate(conn, _row(_admission(conn, admission_id))), True
     return holder._execute_write(write)
 
 
 def get_session_admission(holder, *, admission_id: str) -> dict | None:
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT * FROM session_admissions WHERE admission_id=?', (admission_id,)).fetchone()
-        return _row(row if row is not None else terminal_admission(conn, admission_id))
+        return web_push.annotate(conn, _row(row if row is not None else terminal_admission(conn, admission_id)))
 
 
 def find_session_admission(holder, *, principal_id: str, session_id: str, request_id: str) -> dict | None:
@@ -185,7 +190,7 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21).
         claimed['transcript_mark'] = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         claimed['queued_owner_epoch'] = row['owner_epoch']
-        return claimed
+        return web_push.annotate(conn, claimed)
     return holder._execute_write(write)
 
 
@@ -246,7 +251,8 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
         conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?", (outcome, admission_id))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
-        return _row(_admission(conn, admission_id))
+        web_push.settled(conn, row, outcome)
+        return web_push.annotate(conn, _row(_admission(conn, admission_id)))
     return holder._execute_write(write)
 
 
@@ -435,5 +441,6 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                      (outcome, admission_id))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
-        return _row(_admission(conn, admission_id))
+        web_push.settled(conn, row, outcome)
+        return web_push.annotate(conn, _row(_admission(conn, admission_id)))
     return holder._execute_write(write)
