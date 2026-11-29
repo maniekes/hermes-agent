@@ -40,6 +40,8 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // The report flag switches the user row to the Markdown report presentation.
+  'cronReport',
   'hidden',
   'branchGroupId',
   'interim',
@@ -166,7 +168,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // interim bubble restores the bar); `queuedTurnStarted` must reach the view's
 // copy because resume seeds session state from it; `continued` is set once, at
 // the continuation's start, so a resume waiting meanwhile must keep it.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued'] as const
+const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'cronReport'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))

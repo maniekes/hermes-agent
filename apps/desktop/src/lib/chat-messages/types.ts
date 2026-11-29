@@ -98,6 +98,8 @@ export type ChatMessage = {
    *  bubble and never the model's reply. `notice` is absent on older backends;
    *  the renderer falls back to an i18n string. */
   contentRefused?: { notice?: string }
+  /** Presentation marker for a materialized cron report. The stored role is still user. */
+  cronReport?: true
 }
 
 export type GatewayEventPayload = {

@@ -199,6 +199,7 @@ function applyCronReport(ctx: GatewayEventContext): void {
   const [note] = toChatMessages([{
     content: report.content,
     display_kind: 'internal_notification',
+    display_metadata: { cron_report: report.id },
     role: 'user',
     row_id: report.row_id,
     timestamp: report.timestamp
