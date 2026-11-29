@@ -320,6 +320,7 @@ class WebPush:
         try:
             response = self.send(subscription, data=payload, vapid_private_key=self.signer,
                                  vapid_claims={"aud": f"https://{host}", "sub": self.contact},
+                                 headers={"Urgency": "high"},
                                  requests_session=PushTransport(), ttl=remaining, timeout=6)
         except WebPushException as exc:
             response = exc.response

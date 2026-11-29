@@ -181,6 +181,7 @@ def test_encrypted_store_retries_and_expired_provider(db, credentials, endpoint)
     with db._read_ctx() as conn:
         row = conn.execute("SELECT attempts, due_at FROM web_push_outbox").fetchone()
         assert row["attempts"] == 1 and row["due_at"] >= time.time() + 40
+    assert requests[0][1].get("headers") == {"Urgency": "high"}
     data = json.loads(requests[0][1]["data"])
     assert data == {"id": data["id"], "kind": "turn", "profile": "sample", "session": "chat"}
     db._execute_write(lambda conn: conn.execute("UPDATE web_push_outbox SET due_at=0"))
