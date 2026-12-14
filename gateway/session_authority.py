@@ -53,6 +53,8 @@ def admission_row(record):
         return None
     row = asdict(record)
     row.pop('queued_owner_epoch', None)
+    if not row.get('web_push'):
+        row.pop('web_push', None)
     return row
 
 
@@ -554,7 +556,7 @@ class SessionAuthority:
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
                                 display_kind=(payload.get('display_v1') or {}).get('kind'))
 
-    def _publish_pending(self, ref):
+    def _publish_pending(self, ref, *, cron_report=None):
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)  # input committed after its conversation retired
         live = self.sessions[ref.session_id]
@@ -586,6 +588,7 @@ class SessionAuthority:
                     'running': handle.execution_state == 'running',
                     'execution_generation': handle.execution_generation,
                     'revision': handle.revision,
+                    **({'cron_report': cron_report} if cron_report else {}),
                 }, event_type='session.info')
                 break
         else:
@@ -975,7 +978,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False):
+                     resumes_hold=False, _web_push_binding=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -1000,10 +1003,11 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold)
+                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
+                                          _web_push_binding=_web_push_binding)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False):
+                      api_target=None, hosted=None, resumes_hold=False, _web_push_binding=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1038,13 +1042,17 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
+        from gateway.web_push.conversation import owns_policy
+        can_control_push = owns_policy(self, request.ref, actor.subject) and 'session:control' in actor.capabilities
+
         def admit():
             try:
                 row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted)
+                    api_target=api_target, hosted=hosted,
+                    response_ready_control=can_control_push, push_target=_web_push_binding)
                 return admission_row(row), created
             except Exception:
                 self._release_refused_capture(request, payload)
@@ -1476,6 +1484,14 @@ class SessionAuthority:
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = next((row for row in pending if row['status'] == 'queued'), None)
+            from gateway.session_cron_reports import claim_report, report_payload
+            if report_payload(first) is not None:
+                if await self._classic_turn_holds(live.route):
+                    return 'classic_busy', first
+                from gateway.session_runtime_workers import tracked_write
+                live.rescan = False
+                row = await tracked_write(self, partial(claim_report, self, ref, first))
+                return (False if row is None and live.rescan else row), first
             from gateway.session_queue_hold import holds_head
             if holds_head(live, pending, first):
                 return 'held', first
@@ -1790,6 +1806,18 @@ class SessionAuthority:
                 from gateway.session_retirement import retire_at_idle
                 retire_at_idle(self, ref, live)
                 return
+            if row['status'] == 'terminal':
+                from gateway.session_cron_reports import report_payload
+                report = report_payload(row)
+                if report is not None:
+                    if row['outcome'] == 'completed':
+                        refresh = getattr(self.runner, '_refresh_agent_cache_message_count', None)
+                        if refresh is not None:
+                            from gateway.session_authorities import owner_scope
+                            with owner_scope(self, force_profile_scope=True):
+                                await refresh(live.route, self.physical_target(ref))
+                    self._publish_pending(ref, cron_report=row.get('cron_report'))
+                    continue
             admission_id = row['admission_id']
             from gateway.run_plugin_injection import admission_turn_scope
             try:

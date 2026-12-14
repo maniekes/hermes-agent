@@ -793,6 +793,7 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  | { cron_report: string; completion_admission?: string }
   | { reactions: MessageReaction[] }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }

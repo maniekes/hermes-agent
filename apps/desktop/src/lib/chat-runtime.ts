@@ -515,7 +515,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           attachmentRefs: message.attachmentRefs ?? [],
           ...reactionMeta,
           ...timelineMeta,
-          ...submissionMeta(message)
+          ...submissionMeta(message),
+          ...(message.cronReport ? { cronReport: true } : {})
         }
       }
     } as ThreadMessage

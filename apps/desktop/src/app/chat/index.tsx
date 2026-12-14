@@ -718,6 +718,7 @@ const ChatViewContent = memo(function ChatViewContent({
           isRoutedSessionView={isRoutedSessionView}
           onDeleteSelectedSession={onDeleteSelectedSession}
           onToggleSelectedPin={onToggleSelectedPin}
+          routeMatchesRuntime={!routeSessionMismatch}
           selectedSessionId={selectedSessionId}
         />
       )}

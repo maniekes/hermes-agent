@@ -1,12 +1,16 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { sameSessionBindingOwner, type SessionAttachment } from '@/api/session-attachment'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
+import { bindBrowserNotificationAdmission, trackBrowserNotificationTurn } from '@/lib/browser-notification-turns'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { optimisticAttachmentRef } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { hostHas } from '@/lib/host-capabilities'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
   isVoicePlaybackActive,
   markVoicePlaybackInterrupted,
@@ -41,6 +45,7 @@ import {
   touchSessionActivity
 } from '@/store/session'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
@@ -69,6 +74,7 @@ import {
   inlineErrorMessage,
   isAdmittedSubmissionConflict,
   isForwardedReceipt,
+  isPreAdmissionRefusal,
   isProviderSetupError,
   isSessionBusyError,
   isSessionNotFoundError,
@@ -77,6 +83,7 @@ import {
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
+  resumeRuntimeAttachment,
   SessionRecoveryAborted,
   type SubmitTextOptions,
   submitWithAgentNoteFallback,
@@ -92,7 +99,7 @@ interface SubmitPromptDeps {
   getRoutedStoredSessionId: () => null | string
   getRuntimeIdForStoredSession: (storedSessionId: string) => null | string
   getRouteToken: () => string
-  onRuntimeRecovered?: (runtimeId: string) => void
+  onRuntimeRecovered?: (runtimeId: string, attachment?: SessionAttachment) => void
   requestGateway: GatewayRequest
   runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
@@ -105,7 +112,8 @@ interface SubmitPromptDeps {
   updateSessionState: (
     sessionId: string,
     updater: (state: ClientSessionState) => ClientSessionState,
-    storedSessionId?: string | null
+    storedSessionId?: string | null,
+    attachment?: SessionAttachment
   ) => ClientSessionState
   /** Composer-scope seams: the main chat runs on the module-level globals
    *  (defaults); a session tile injects its own so a tile submit never writes
@@ -163,6 +171,7 @@ const MAIN_SUBMIT_SCOPE: NonNullable<SubmitPromptDeps['scope']> = {
 
 export interface ResumedRuntimeBindingDeps {
   activeSessionIdRef: MutableRefObject<string | null>
+  attachment?: SessionAttachment
   paneState?: ClientSessionState
   resumedRuntimeId: string
   sessions: SessionInfo[]
@@ -279,14 +288,20 @@ function handleSubmitCatch(params: {
 
 export function rebindPaneToResumedRuntime({
   activeSessionIdRef,
+  attachment,
   paneState,
   resumedRuntimeId,
   sessions,
   storedSessionId,
   updateSessionState
 }: ResumedRuntimeBindingDeps): void {
+  if (attachment && !attachment.isCurrent()) {
+    return
+  }
+
   if (
     paneState?.messages.length &&
+    (!attachment || sameSessionBindingOwner(paneState.transcriptOwner, attachment)) &&
     paneState.storedSessionId &&
     resolveComposerSessionKey(paneState.storedSessionId, sessions) ===
       resolveComposerSessionKey(storedSessionId, sessions)
@@ -296,8 +311,11 @@ export function rebindPaneToResumedRuntime({
     updateSessionState(
       resumedRuntimeId,
       state => (state.messages.length ? state : { ...state, messages: carried }),
-      storedSessionId
+      storedSessionId,
+      attachment
     )
+  } else if (attachment) {
+    updateSessionState(resumedRuntimeId, state => state, storedSessionId, attachment)
   }
 
   activeSessionIdRef.current = resumedRuntimeId
@@ -315,7 +333,6 @@ type SubmitReceipt = Pick<PromptSubmitResult, 'forwarded' | 'user_row_id'> & {
   voice_stopped?: boolean
 }
 
-/** A refusal the backend issued before admitting anything, so an identityless retry cannot duplicate a turn. */
 /** Same composer queue key the queue panel and queue-if-busy read for this target. */
 function pausedOnLostTurn(storedSessionId: null | string | undefined, runtimeId: null | string): boolean {
   const stored = storedSessionId ?? (runtimeId ? $sessionStates.get()[runtimeId]?.storedSessionId : null) ?? null
@@ -341,16 +358,6 @@ function admitsToOwnerQueue(
   )
 }
 
-function isPreAdmissionRefusal(error: unknown): boolean {
-  if (!error || typeof error !== 'object' || !('code' in error)) {
-    return false
-  }
-
-  const { code, message } = error as { code?: unknown; message?: unknown }
-
-  return code === 4094 || (code === 4000 && typeof message === 'string' && /submission_id/.test(message))
-}
-
 function noteAcceptedPromptSubmit(receiptSessionId: string): void {
   noteDesktopChatSession(receiptSessionId)
   const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
@@ -361,7 +368,6 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
-
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -1004,7 +1010,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // exact stored session is reused instead of resuming again.
           const cachedRuntimeId = takeRecoveredRuntime(storedId)
 
-          const resumed = cachedRuntimeId
+          const recovered = isBrowserHostedDesktop()
+            ? await resumeRuntimeAttachment(storedId, {
+              requestGateway,
+              scope: isSessionOwnerRoute(destination.owner) ? destination.owner : undefined
+            })
+            : undefined
+
+          const resumed = isBrowserHostedDesktop()
+            ? recovered && { session_id: recovered.runtimeId }
+            : cachedRuntimeId
             ? { session_id: cachedRuntimeId }
             : await singleFlightSessionResume(storedId, async () => {
                 const resumeProfile = await resolveSessionProfile(storedId)
@@ -1025,7 +1040,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             // Keep the freshly-bound runtime findable for the next action on
             // this stored session instead of stranding it for the reaper.
             if (resumed?.session_id) {
-              registerRecoveredRuntime(storedId, resumed.session_id)
+              registerRecoveredRuntime(storedId, resumed.session_id, recovered?.attachment)
             }
 
             return abortForSessionSwitch(resumedSessionId)
@@ -1042,6 +1057,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               // only a lineage-matched transcript before moving the pane.
               rebindPaneToResumedRuntime({
                 activeSessionIdRef,
+                attachment: recovered?.attachment,
                 paneState:
                   paneRuntimeId && paneRuntimeId !== resumedSessionId ? $sessionStates.get()[paneRuntimeId] : undefined,
                 resumedRuntimeId: resumedSessionId,
@@ -1049,6 +1065,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 storedSessionId: storedId,
                 updateSessionState
               })
+            } else if (recovered?.attachment) {
+              updateSessionState(resumedSessionId, state => state, storedId, recovered.attachment)
             }
           }
         } catch {
@@ -1309,9 +1327,19 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 const params: Record<string, unknown> = { ...prepared.params, session_id: liveId }
 
                 try {
-                  return await submitWithAgentNoteFallback(params, sent =>
+                  if (hostHas('browserNotifications') && !retained) {
+                    trackBrowserNotificationTurn(submissionId)
+                  }
+
+                  const receipt = await submitWithAgentNoteFallback(params, sent =>
                     requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
                   )
+
+                  if (receipt?.submission_id === submissionId && receipt.admission_id) {
+                    bindBrowserNotificationAdmission(submissionId, receipt.admission_id)
+                  }
+
+                  return receipt
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
                   // offered back as text) is that original: settled as the dedupe it is, no new turn.
@@ -1357,17 +1385,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               }),
             {
               requestGateway,
+              scope: isSessionOwnerRoute(destination.owner) ? destination.owner : undefined,
               driftReason: sessionDriftReason,
-              onRecovered: recoveredId => {
+              onRecovered: (recoveredId, attachment) => {
                 if (onRuntimeRecovered) {
-                  onRuntimeRecovered(recoveredId)
+                  onRuntimeRecovered(recoveredId, attachment)
                 } else {
                   // Publish stored-to-runtime ownership before retrying the
                   // session-scoped request. The window router needs this
                   // binding to keep a recovered remote runtime on the gateway
                   // that owns its durable session.
                   if (recoverStoredSessionId) {
-                    updateSessionState(recoveredId, state => state, recoverStoredSessionId)
+                    updateSessionState(recoveredId, state => state, recoverStoredSessionId, attachment)
                   }
 
                   if (targetIsCurrentView()) {
